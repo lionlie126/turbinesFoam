@@ -140,6 +140,11 @@ void Foam::fv::actuatorLineElement::read()
         EVMsettings.lookup("distance")     >> evmDistance_;
         EVMsettings.lookup("length")       >> evmSamplingLength_;
         EVMsettings.lookup("numEVMPoints") >> evmNumPoints_;
+        evmK_ = EVMsettings.lookupOrDefault<scalar>("Kevm", 1.2553);
+        evmKCd_ = EVMsettings.lookupOrDefault<scalar>
+        (
+            "KevmCd", 0.0552*evmK_/1.2553
+        );
     }
 
     // Read writePerf switch
@@ -445,6 +450,49 @@ void Foam::fv::actuatorLineElement::applyForceField
 	}
 
 	
+    else if (forceProjType_ == "gaussianPlanar")
+    {
+        const scalar projectionWidth = epsilon1[0];
+        const scalar elementSpan = spanLength_;
+        const scalar spanMagnitude = mag(spanDirection_);
+        if (projectionWidth <= 0 || elementSpan <= 0 || spanMagnitude <= VSMALL)
+        {
+            FatalErrorInFunction
+                << "gaussianPlanar requires a positive projection width and "
+                << "span length, and a nonzero span direction for " << name_
+                << abort(FatalError);
+        }
+
+        const vector spanUnit = spanDirection_/spanMagnitude;
+        const scalar projectionRadius =
+            projectionWidth*Foam::sqrt(Foam::log(1.0/0.001));
+        const scalar sphereRadius =
+            chordLength_ + projectionRadius + 0.5*elementSpan;
+
+        forAll(mesh_.cells(), cellI)
+        {
+            const vector displacement = mesh_.C()[cellI] - position_;
+            if (magSqr(displacement) <= Foam::sqr(sphereRadius))
+            {
+                const scalar spanDistance = displacement & spanUnit;
+                const scalar normalDistanceSqr = Foam::max
+                (
+                    magSqr(displacement) - Foam::sqr(spanDistance), 0.0
+                );
+                const scalar spanWeight = 0.5
+                   *(
+                        Foam::erf((spanDistance + 0.5*elementSpan)/projectionWidth)
+                      - Foam::erf((spanDistance - 0.5*elementSpan)/projectionWidth)
+                    )/elementSpan;
+                const scalar factor =
+                    Foam::exp(-normalDistanceSqr/Foam::sqr(projectionWidth))
+                   /(Foam::constant::mathematical::pi*Foam::sqr(projectionWidth))
+                   *spanWeight;
+                forceField[cellI] -= forceVector_*factor;
+            }
+        }
+    }
+
 	// Compute 3D gaussian that has different spreading in each direction(chordwise, thickwise, radial direction)
 	// This is 2D gaussian. Since it has no optimum value for radial 
 	else if (forceProjType_ == "gaussianNonIsotropic")
@@ -527,18 +575,16 @@ void Foam::fv::actuatorLineElement::calculateInflowVelocity
             scalar normalDist = sampleRadius * sin(pointAngle);
             vector samplePoint = inflowVelocityPoint + chordDist * chordNormal + normalDist * planformNormal_;
 
-            vector sampleVelocity = vector(GREAT, GREAT, GREAT);
             label sampleCellI = findCell(samplePoint);
             if (sampleCellI >= 0)
             {
-                sampleVelocity = UInterp.interpolate(samplePoint, sampleCellI);
-            }
-
-            // Validate before reduction
-            if (sampleVelocity[0] < VGREAT)
-            {
-                velocitySum += sampleVelocity;
-                validSampleCount++;
+                const vector sampleVelocity =
+                    UInterp.interpolate(samplePoint, sampleCellI);
+                if (sampleVelocity[0] < VGREAT)
+                {
+                    velocitySum += sampleVelocity;
+                    validSampleCount++;
+                }
             }
         }
 
@@ -766,6 +812,8 @@ Foam::fv::actuatorLineElement::actuatorLineElement
     dynamicStallActive_(false),
     filteredLiftingLineActive_(false),
     filteredLiftingLineWriteOutput_(false),
+    evmK_(1.2553),
+    evmKCd_(0.0552),
     omega_(0.0),
     chordMount_(0.25),
     axialBlade_(axialBlade),
@@ -1106,7 +1154,7 @@ Foam::scalar Foam::fv::actuatorLineElement::calcAngleOfAttackCorrected()
         lookupCoefficients(angleOfAttackCorrected);
         
         // Calculate correction term
-        scalar dAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+        scalar dAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
         
         // Adaptive relaxation near stall <----- MODIFIED
         if (abs(angleOfAttackCorrected - stallAngle) < 5.0) {
@@ -1194,11 +1242,11 @@ Foam::scalar Foam::fv::actuatorLineElement::calcAngleOfAttackCorrected()
     
     // Evaluate function at bounds to ensure we bracket a root
     lookupCoefficients(lowerBound);
-    scalar lowerDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+    scalar lowerDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
     scalar lowerFunc = lowerBound - (angleOfAttackUncorrected - lowerDAlfa);
     
     lookupCoefficients(upperBound);
-    scalar upperDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+    scalar upperDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
     scalar upperFunc = upperBound - (angleOfAttackUncorrected - upperDAlfa);
     
     // Check if we have a proper bracket (opposite signs)
@@ -1215,11 +1263,11 @@ Foam::scalar Foam::fv::actuatorLineElement::calcAngleOfAttackCorrected()
             upperBound = min(30.0, upperBound + 5.0);
             
             lookupCoefficients(lowerBound);
-            lowerDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+            lowerDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
             lowerFunc = lowerBound - (angleOfAttackUncorrected - lowerDAlfa);
             
             lookupCoefficients(upperBound);
-            upperDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+            upperDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
             upperFunc = upperBound - (angleOfAttackUncorrected - upperDAlfa);
             
             if (sign(lowerFunc) != sign(upperFunc)) {
@@ -1248,7 +1296,7 @@ Foam::scalar Foam::fv::actuatorLineElement::calcAngleOfAttackCorrected()
         
         // Evaluate function at midpoint
         lookupCoefficients(midPoint);
-        scalar midDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (1.2553 - (0.0552 * dragCoefficient_));
+        scalar midDAlfa = (chordLength_ / cellLength_) * liftCoefficient_ * (evmK_ - (evmKCd_ * dragCoefficient_));
         scalar midFunc = midPoint - (angleOfAttackUncorrected - midDAlfa);
         
         // Bisection: narrow the bracket — no underrelaxation.

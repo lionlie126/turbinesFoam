@@ -226,6 +226,8 @@ protected:
         scalar evmDistance_;
         scalar evmSamplingLength_;
         label  evmNumPoints_;
+        scalar evmK_;
+        scalar evmKCd_;
 
         //- Velocity Evaluation Type
         word velEvalType_; 

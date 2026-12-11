@@ -45,6 +45,45 @@ See the tutorials located in the `tutorials` directory. The `polimi_1.2m`
 tutorial provides the 1.2 m diameter PoliMi research turbine configured for
 the EVM velocity-evaluation method.
 
+### Planar force projection
+
+Set `forceProjType gaussianPlanar;` in the actuator-line or turbine coefficients
+to spread each element's force with a circular Gaussian in the plane normal to
+its span direction. Along the span, the kernel is the convolution of a uniform
+element load with a Gaussian, using error-function edges. Its continuous
+volume integral is one; the applied mesh force remains subject to cell-centre
+quadrature and kernel/domain truncation. Adjacent collinear elements with a
+common Gaussian width reconstruct a uniform interior line load.
+
+The width is `epsilon[0]` from the existing `gaussianRadiusType` and
+`constant/epsilonSettings`. This projection uses one width in both normal
+directions and for the spanwise edge smoothing. Velocity sampling is selected
+independently through `velEvalType`; choosing `gaussianPlanar` does not change
+the EVM sampling line or the `integral` sampling circle.
+
+For `velEvalType EVM`, `constant/EVMsettings` also accepts:
+
+```foam
+distance        1.5;
+length          5;
+numEVMPoints    5;
+Kevm            1.2553;
+KevmCd          0.0552;
+```
+
+The angle correction in degrees is
+`(chordLength/cellLength)*Cl*(Kevm - KevmCd*Cd)`. Omitting both coefficients
+preserves the previous correction. If only `Kevm` is supplied, `KevmCd`
+defaults to `0.0552*Kevm/1.2553`. The same coefficients are used by both the
+fixed-point and bisection solvers. These defaults are retained for compatibility;
+selecting planar projection does not automatically recalibrate the EVM model.
+
+After building the library in an OpenFOAM environment, run the focused native
+regression tests with `python3 tests/test_element.py -v`. They build a small test
+executable and check force conservation, element subdivision, sampling near
+boundaries, EVM coefficients, and invalid inputs in serial and with two MPI
+ranks. The same tests are also collected by `pytest`.
+
 ### Restarting turbine simulations
 
 Each turbine writes its cumulative azimuthal rotation to
